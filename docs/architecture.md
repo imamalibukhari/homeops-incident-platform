@@ -64,10 +64,6 @@ the machine were wrong, this document corrects them (srv-docker has
 | Hypervisor | Proxmox VE 9.2, web UI at https://10.0.0.168:8006 |
 | Supporting node | Raspberry Pi 3 Model B+ (side services only) |
 
-Known quirk: POST reports "514-Memory fan not detected" and waits for
-an F1 press at every boot. Under investigation (connector seating
-first); not a running fault.
-
 ## The network (adopted from the prototype)
 
 Proxmox management and the laptop stay on the home LAN. Everything in
@@ -190,7 +186,7 @@ k3s comes after the core demo works end to end.
 
 | # | Milestone | State |
 |---|---|---|
-| M0 | Repo + laptop tools | Repo not yet created; tools ready |
+| M0 | Repo + laptop tools | **Done** 2026-11-26 — public repo live, M0 commit pushed |
 | M1 | Proxmox installed | **Done** (on the Z600, ahead of plan) |
 | M2 | Terraform provisions the VMs | Starts at build step 3, on srv-staging |
 | M3 | Ansible configures + hardens | Starts at build step 3 |

@@ -1,72 +1,66 @@
 # HomeOps Incident Platform
 
-One integrated home-lab platform on an HP Z600 workstation (2 × Xeon
-X5670, 96 GB RAM) running Proxmox VE — a routed, firewalled lab network,
-infrastructure as code, and a CI/CD release pipeline with a security
-gate, built around one small service I can recover from scratch: an IT
-incident tracker (FastAPI + PostgreSQL).
+![Proxmox](https://img.shields.io/badge/Proxmox_VE_9.2-E57000?style=flat&logo=proxmox&logoColor=white) ![Debian](https://img.shields.io/badge/Debian_13-A81D33?style=flat&logo=debian&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat&logo=fastapi&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat&logo=postgresql&logoColor=white) ![NGINX](https://img.shields.io/badge/NGINX-009639?style=flat&logo=nginx&logoColor=white)
 
-Full design: [docs/architecture.md](docs/architecture.md) ·
-Original approved outline: [docs/outline-v2.md](docs/outline-v2.md)
+My home lab. One used workstation running Proxmox, with a small IT incident tracker running on top of it. I deploy it, break it, and rebuild it on purpose. That is how I am learning the DevOps stack, by running one real service instead of doing separate tutorials for each tool.
 
-## Architecture (one line each)
+## Start here
 
-- **Proxmox** on the bare metal splits the host into VMs.
-- **OPNsense** routes three isolated lab subnets — staging
-  (10.77.10.0/24), production (10.77.20.0/24), monitoring
-  (10.77.30.0/24). Staging ↔ production traffic is denied and logged;
-  only the firewall joins every network.
-- **Terraform** creates the VMs from code — never by clicking.
-- **Ansible** configures and hardens them (Docker, NGINX, fail2ban,
-  CIS baseline).
-- **GitHub Actions** tests, builds the Docker image once, scans that
-  exact image with Trivy (HIGH/CRITICAL blocks the release), and
-  publishes it to GHCR. Releases are pinned by **registry digest**,
-  deployed to staging first, smoke-tested with a real ticket, then
-  promoted to production — the same digest, never a re-built image.
-- The **incident tracker** runs as a Docker Compose stack (NGINX →
-  FastAPI → PostgreSQL) over HTTPS. `/health` answers 200 only when
-  Postgres does; `/version` returns the running release's git SHA. A
-  failed 60-second health check rolls back automatically to the
-  previous digest and its configuration.
-- **Monitoring:** Prometheus + blackbox exporter probing `/health`,
-  Grafana for history, one alert after a minute of failure.
-- **Recovery demo (M6):** Terraform builds a *fresh* recovery VM from
-  code, the off-host `pg_dump` backup is restored there, and the same
-  ticket is reopened — verified by ID and status. Infrastructure is
-  disposable; data and process are not.
+- [incident-tracker/](incident-tracker/README.md): the app and how to run it.
+- [docs/architecture.md](docs/architecture.md): the full design, including the release process and the recovery demo.
 
-## Status
+## The hardware
 
-- **Running today:** Proxmox VE 9.2 on the Z600; `srv-docker`
-  (Debian 13, Docker) on the home LAN; the incident tracker deployed
-  there — on 2026-11-26 a ticket was created, the containers were
-  restarted, and the same ticket was retrieved from PostgreSQL (the
-  M4 proof test).
-- **Next:** the OPNsense network stage, built on staging first
-  (Terraform + Ansible start there), then the release pipeline.
+An HP Z600 workstation I bought used. Dual Xeon X5670 (12 cores, 24 threads), 96 GB of ECC RAM, a 240 GB SSD, and a 2 TB hard drive that holds a ZFS pool called "Bulk" for backups and ISOs. It runs Proxmox VE 9.2.
 
-## Milestones — one test, one piece of evidence, one commit each
+## What the tracker does
 
-| # | Milestone | The one test that proves it | State |
-|---|---|---|---|
-| M0 | Repo + laptop tools ready | Fresh clone works; tool versions print | This repo |
-| M1 | Proxmox installed | Web UI loads from the laptop; VMs boot | Done |
-| M2 | Terraform provisions the VMs | `terraform destroy` then `apply` recreates srv-staging identically; it answers ping/SSH | Not started |
-| M3 | Ansible configures + hardens | Re-run Terraform + playbook on a fresh VM; Docker, NGINX, fail2ban up with zero manual steps | Not started |
-| M4 | Incident tracker running on srv-docker | Create a ticket, restart the containers, retrieve the same ticket by ID | **Done 2026-11-26** |
-| M5 | Release pipeline live | Push → tests → Trivy scans the built image → GHCR digest deploys to staging → ticket smoke test → promote to production; a broken release in staging rolls back on its own | Not started |
-| M6 | Recovery demo | Fresh Terraform-built recovery VM + restored backup → same ticket, same status, timed | Not started |
+The tracker is a small ticket API, the kind of tool a support desk lives in. It runs on a Debian 13 VM called srv-docker, as a Docker Compose stack: NGINX in front, a FastAPI app, and PostgreSQL holding the tickets. The tickets live in PostgreSQL, not in the app container, so restarting the app does not lose them.
 
-After the core demo: k3s as a second deployment target.
-Deliberately skipped: multi-cloud/EKS, ArgoCD, Backstage, Jenkins,
-chaos tooling — depth on one coherent system over breadth.
+- `POST /tickets` creates a ticket (title, requester, priority, description).
+- `GET /tickets` lists tickets, newest first.
+- `GET /tickets/{id}` returns one ticket by ID.
+- `PATCH /tickets/{id}` updates a ticket. Statuses move New, then In Progress, then Resolved, then Closed.
+- `GET /health` returns 200 only when PostgreSQL answers.
+- `GET /version` returns the running version.
+
+## Try it
+
+On the Docker host:
+
+```bash
+cd incident-tracker
+cp .env.example .env   # set POSTGRES_PASSWORD in .env first
+docker compose up -d --build
+curl -s http://localhost/health
+```
+
+The test that proves the setup works: create a ticket, restart the containers, then fetch the same ticket back by its ID.
+
+```bash
+curl -s -X POST http://localhost/tickets \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"VPN drops on Wi-Fi","requester":"Alex Thompson","priority":"High","description":"Drops every 10 minutes on the office Wi-Fi"}'
+docker compose restart
+curl -s http://localhost/tickets/1
+```
+
+If the same ticket comes back after the restart, the data really lives in PostgreSQL and the stack is doing its job.
+
+## The design
+
+The lab is built in stages, and each stage has one test that proves it works. The full write-up is in [docs/architecture.md](docs/architecture.md). The short version:
+
+**Network.** An OPNsense VM routes the lab and splits it into three subnets: staging (10.77.10.0/24), production (10.77.20.0/24), and monitoring (10.77.30.0/24). Traffic from staging to production is denied and logged. srv-docker was built by hand and still sits on the home network. From the OPNsense stage on, every VM is built with Terraform and set up with Ansible.
+
+**Releases.** A push to main runs the tests, builds a Docker image tagged with the git SHA, and scans that exact image with Trivy. Only a passing image is published to GHCR. The VMs pull a pinned release, never `latest`, and `/version` reports the SHA that is actually running. If the health check fails after a deploy, the previous release goes back automatically.
+
+**Recovery.** A ticket is created, the database is backed up with pg_dump and the backup is copied off the VM. Terraform builds a fresh VM, Ansible sets it up, the backup is restored, and the same ticket has to open again by its ID and status. If the ticket survives a full rebuild, the recovery works.
+
+**Monitoring.** Prometheus and blackbox-exporter watch the VMs and the tracker's HTTP endpoints, with Grafana for dashboards.
 
 ## Layout
 
-- `incident-tracker/` — the deployable app: Compose stack, NGINX
-  config, deploy and backup scripts, endpoint tests.
-- `docs/` — the merged architecture, the original v2 outline, and the
-  Phase 0 laptop checklist.
-- `terraform/`, `ansible/`, `.github/workflows/` — placeholders that
-  fill in at M2, M3, and M5.
+- `incident-tracker/`: the app, its Compose stack, and the NGINX config.
+- `docs/`: the architecture and design notes.
+- `terraform/`, `ansible/`, `.github/workflows/`: they fill in as the build reaches them.

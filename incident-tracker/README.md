@@ -1,74 +1,113 @@
-# Incident Tracker — flagship M4
+# Incident Tracker
 
-The demo app from the approved v2 outline (`flagship-outline-v2-incident-tracker.md`):
-FastAPI + PostgreSQL, run as Docker Compose services behind NGINX on
-**srv-docker (VM 100, Debian 13, 10.0.0.193)** — the VM built overnight
-on 2026-11-25 with Docker already verified (`docker run hello-world`).
+A small IT ticket tracker API: FastAPI and PostgreSQL, run with
+Docker Compose behind NGINX. It is the demo service for the HomeOps
+lab.
 
-## What is in this pack
+What it does:
 
-- `app/main.py` — the API: create / list / retrieve / update tickets,
-  `GET /health` (200 only when Postgres answers) and `GET /version`
-  (returns `APP_VERSION`, the git SHA of the running release).
-- `app/Dockerfile`, `app/requirements.txt` — app image (M5 will build
-  this same Dockerfile in GitHub Actions and tag it with the git SHA).
-- `docker-compose.yml` — `db` (Postgres 16, data in the `pgdata`
-  volume, **not** published to the host), `app`, `nginx` on port 80.
-- `nginx.conf` — laptop → `http://10.0.0.193/` → app.
-- `app/tests/test_main.py` — endpoint tests with a faked DB (7 tests).
-- `scripts/deploy.sh` — builds, starts, polls `/health` for 60s.
-- `scripts/backup-db.sh` — `pg_dump` + checksum; the M6 recovery demo
-  uses this before any `terraform destroy`.
+- `POST /tickets` creates a ticket (title, requester, priority,
+  description).
+- `GET /tickets` lists tickets, newest first.
+- `GET /tickets/{id}` returns one ticket by ID.
+- `PATCH /tickets/{id}` updates a ticket. Statuses move New, then
+  In Progress, then Resolved, then Closed.
+- `GET /health` returns 200 only when PostgreSQL answers.
+- `GET /version` returns the running version. Today that is "dev";
+  pinning it to a git SHA is planned with the release pipeline.
 
-## Run it on srv-docker (one step, when ready)
+Endpoint tests live in `app/tests/` and run against a fake database.
 
-From the laptop, copy this folder to the VM (repo `homeops-incident-platform`
-does not exist yet — once it does, this pack belongs in it instead):
+## Quick start
+
+Every command below runs on the Docker host, meaning the machine
+that runs Docker. In my lab that is the srv-docker VM.
+
+From a fresh clone of the repo:
 
 ```bash
-scp -r incident-tracker-m4 iab34@10.0.0.193:~/
+git clone https://github.com/imamalibukhari/homeops-incident-platform.git
+cd homeops-incident-platform/incident-tracker
 ```
 
-Then SSH in as `iab34` and:
+Set up the environment file:
 
 ```bash
-cd ~/incident-tracker-m4
-cp .env.example .env        # then edit .env: set a real POSTGRES_PASSWORD
-chmod +x scripts/*.sh
-./scripts/deploy.sh
+cp .env.example .env
+nano .env
 ```
 
-## M4 proof test (the milestone test from the v2 outline)
+Set `POSTGRES_PASSWORD` to a long random password. Compose reads it
+from `.env` and passes it to both PostgreSQL and the app, and the
+stack will not start without it. `.env` is never committed. Leave
+`APP_VERSION` unset for local runs.
 
-Create a ticket, restart the containers, retrieve the same ticket:
+Start the stack:
 
 ```bash
-curl -s -X POST http://10.0.0.193/tickets \
+docker compose up -d --build
+```
+
+Or run `./scripts/deploy.sh`, which does the same thing and then
+waits until `/health` passes. Check it:
+
+```bash
+curl -s http://localhost/health
+```
+
+NGINX publishes port 80 on the host, so `localhost` works on the
+host itself. From another machine, replace `localhost` with the
+host address (in my lab, 10.0.0.193).
+
+## Try it: the restart test
+
+This is the test I ran on the live VM on November 26, 2026.
+
+Create a ticket:
+
+```bash
+curl -s -X POST http://localhost/tickets \
   -H 'Content-Type: application/json' \
-  -d '{"title":"VPN drops on Wi-Fi","requester":"Alex Thompson","priority":"High","description":"VPN drops every 10 minutes"}'
-# note the "id" in the reply, e.g. 1
-
-docker compose restart
-curl -s http://10.0.0.193/tickets/1
-# same ticket must come back — it lived in Postgres, not the container
-
-curl -s http://10.0.0.193/health
-curl -s http://10.0.0.193/version   # {"version":"dev"} until M5 pins a SHA
+  -d '{"title":"VPN drops on Wi-Fi","requester":"Alex Thompson","priority":"High","description":"Drops every 10 minutes on the office Wi-Fi"}'
 ```
 
-Pass = the ticket survives the restart. That is the M4 commit:
-`feat(app): incident tracker with postgres-backed tickets`.
+The reply is the saved ticket as JSON. Note the `id` value in it.
 
-## What this does NOT do yet
+Restart the containers:
 
-- No GitHub repo / Actions pipeline yet (M0 repo creation and M5).
-  Until then `APP_VERSION` is `dev`; M5 is what makes `/version`
-  return a real SHA and adds Trivy + automatic rollback.
-- No Terraform/Ansible rebuild yet (M2/M3) — srv-docker was created
-  by hand in the Proxmox UI overnight, so the M6 recovery demo still
-  needs those before it can be rehearsed for real.
-- The Z600 still needs an **F1 press at every boot** (POST warning
-  `514-Memory fan not detected`). See the note in the delivery message:
-  check the memory-fan connector first; the fan may be unseated or
-  dead. Do not just silence the prompt if the fan is really gone —
-  96GB of DDR3 wants that airflow.
+```bash
+docker compose restart
+```
+
+Retrieve the same ticket, using the ID from the create reply (1 in
+this example):
+
+```bash
+curl -s http://localhost/tickets/1
+```
+
+If the same ticket comes back, the test passes. The data lives in
+PostgreSQL in the `pgdata` volume, so restarting the containers
+does not touch it.
+
+## Capture the test as evidence
+
+No transcript of the November 26 run was saved. To record one, run
+the test inside `script` on the Docker host:
+
+```bash
+script restart-test.txt
+```
+
+Run the create, restart, and retrieve commands above, then type
+`exit`. Everything printed in the terminal is saved to
+`restart-test.txt`, ready to commit as evidence of the run.
+
+## What is not built yet
+
+- A backup script is included (`scripts/backup-db.sh`, a pg_dump
+  with a checksum). Restoring a backup onto a fresh VM is the
+  recovery test, and that is still planned. It has not been run.
+- The release pipeline (GitHub Actions, image scanning, automatic
+  rollback) is planned. Today the stack is deployed by running
+  `scripts/deploy.sh` on the host.
